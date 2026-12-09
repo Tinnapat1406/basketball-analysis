@@ -25,8 +25,8 @@ export function Timeline({ phases, duration, currentTime, onSeek }: Props) {
         <button
           key={phase.name}
           className="group absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-500 hover:bg-blue-600"
-          style={{ left: `${(phase.t / duration) * 100}%` }}
-          onClick={() => onSeek(phase.t)}
+          style={{ left: `${Math.min((phase.t / duration) * 100, 100)}%` }}
+          onClick={() => onSeek(Math.min(phase.t, duration))}
         >
           <span className="absolute left-1/2 top-5 -translate-x-1/2 text-xs capitalize text-zinc-600 group-hover:text-zinc-900 dark:text-zinc-400 dark:group-hover:text-zinc-100">
             {phase.name}
