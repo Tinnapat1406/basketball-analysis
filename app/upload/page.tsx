@@ -32,7 +32,14 @@ export default function UploadPage() {
   return (
   <main>
     <input type="file" accept="video/mp4,video/quicktime,video/webm"
-           onChange={e => { const f = e.target.files?.[0]; if (f) setSrc(URL.createObjectURL(f)); }} />
+           onChange={e => {
+             const f = e.target.files?.[0];
+             if (!f) return;
+             setSrc(prev => {
+               if (prev) URL.revokeObjectURL(prev); // release the previous clip's blob URL
+               return URL.createObjectURL(f);
+             });
+           }} />
     {src && (
       <>
         <VideoPlayer src={src} ref={videoRef} onLoadedMetadata={setDuration} />
