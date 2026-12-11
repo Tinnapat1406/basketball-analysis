@@ -7,6 +7,7 @@ type Props = {
 export function ShotScore({ label, score, size = 120 }: Props) {
     const r = 45;
     const circumference = 2 * Math.PI * r;
+    const pct = Math.min(100, Math.max(0, score)); // keep the ring sane on bad input
 
     return (
         <div className="flex flex-col items-center">
@@ -21,7 +22,7 @@ export function ShotScore({ label, score, size = 120 }: Props) {
                 strokeWidth={8}
                 strokeLinecap="round"
                 strokeDasharray={circumference}    
-                strokeDashoffset={circumference * (1 - score / 100)}    
+                strokeDashoffset={circumference * (1 - pct / 100)}
                 transform="rotate(-90 50 50)"/>
 
                 <text x="50" y="50" textAnchor="middle" dominantBaseline="central"
