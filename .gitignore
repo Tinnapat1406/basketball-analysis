@@ -46,3 +46,6 @@ python/models/
 python/samples/
 python/out/
 __pycache__/
+
+# local scratch
+prog.ts

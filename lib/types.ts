@@ -3,28 +3,33 @@
 // backend's /analyze response.
 
 export type PhaseName = "jump" | "release" | "peak" | "landing";
+export interface Landmark { x: number; y: number; z: number; v: number } // normalized 0–1
+export interface Ball { x: number; y: number; r: number } 
+
+export interface FrameData {
+  t: number;
+  landmarks : Landmark[] | null;
+  ball : Ball | null;
+}
 
 export interface Phase {
   name: PhaseName;
-  /** Seconds from the start of the clip. */
   t: number;
-  /** Frame index at the analysis FPS. */
   frame: number;
 }
 
 export interface Scores {
-  release: number; // each 0–100
+  release: number; 
   jump: number;
   balance: number;
   footwork: number;
 }
 
 export interface Metric {
-  key: string; // "releaseAngle"
-  label: string; // "Release angle"
-  value: number; // 53
-  unit: string; // "°", "cm", "m", "s"
-  /** Optional — not every metric has an ideal range. */
+  key: string; 
+  label: string; 
+  value: number; 
+  unit: string; 
   ideal?: { min: number; max: number };
 }
 
