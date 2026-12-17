@@ -6,7 +6,8 @@ import { Timeline } from "@/components/Timeline";
 import { ShotScore } from "@/components/ShotScore";
 import { MetricsCard } from "@/components/MetricsCard";
 import { FeedbackPanel } from "@/components/FeedbackPanel";
-import type { Feedback, Metric, Phase, Scores } from "@/lib/types";
+import { PoseOverlay } from "@/components/PoseOverlay";
+import type { Feedback, FrameData, Metric, Phase, Scores } from "@/lib/types";
 
 // Placeholder data until the FastAPI backend returns the real analysis JSON.
 const FAKE_PHASES: Phase[] = [
@@ -30,11 +31,28 @@ const FAKE_FEEDBACK: Feedback = {
   improve: ["Bend knees earlier", "Don't drift left"],
 };
 
+// 3 seconds of obviously-fake motion so the overlay is visibly alive;
+// the backend's real landmarks replace this.
+const FAKE_FRAMES: FrameData[] = Array.from({ length: 90 }, (_, i) => {
+  const t = i / 30;
+  return {
+    t,
+    landmarks: Array.from({ length: 33 }, (_, j) => ({
+      x: 0.5 + 0.15 * Math.sin(t * 3 + j),
+      y: 0.2 + (j / 33) * 0.6,
+      z: 0,
+      v: 1,
+    })),
+    ball: { x: 0.5 + 0.3 * Math.sin(t * 2), y: 0.3, r: 0.03 },
+  };
+});
+
 export default function UploadPage() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [src, setSrc] = useState("");
   const [duration, setDuration] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
+  const [dims, setDims] = useState({ w: 0, h: 0 });
 
   useEffect(() => {
     let raf: number;
@@ -64,7 +82,21 @@ export default function UploadPage() {
       />
       {src && (
         <div className="mt-6 space-y-6">
-          <VideoPlayer src={src} ref={videoRef} onLoadedMetadata={setDuration} className="w-full rounded-lg bg-black" />
+          <div className="relative">
+            <VideoPlayer
+              src={src}
+              ref={videoRef}
+              onLoadedMetadata={(d) => {
+                setDuration(d);
+                const v = videoRef.current;
+                if (v) setDims({ w: v.videoWidth, h: v.videoHeight });
+              }}
+              className="w-full rounded-lg bg-black"
+            />
+            {dims.w > 0 && (
+              <PoseOverlay frameData={FAKE_FRAMES} currentTime={currentTime} width={dims.w} height={dims.h} />
+            )}
+          </div>
           <Timeline
             phases={FAKE_PHASES}
             duration={duration}
