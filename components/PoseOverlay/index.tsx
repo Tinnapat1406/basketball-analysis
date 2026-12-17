@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { FrameData } from "@/lib/types";
+import type { FrameData } from "@/lib/types";
 
 const EDGES: [number, number][] = [
   [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
@@ -11,7 +11,7 @@ const EDGES: [number, number][] = [
 
 type Props = {
     frameData: FrameData[];
-    currentTime: number[];
+    currentTime: number;
     width: number;
     height: number;
 }
@@ -25,9 +25,12 @@ export function PoseOverlay({ frameData, currentTime, width, height }: Props) {
         if (!ctx) return ;
         ctx.clearRect(0, 0, width, height);
 
-        const frame = frameData.find(f => f.t === currentTime[0]);
-        if (!frame || !frame.landmarks) return;
-
+        if (frameData.length === 0) return;
+        let frame = frameData[0];
+        for (const f of frameData) {
+            if (Math.abs(f.t - currentTime) < Math.abs(frame.t - currentTime)) frame = f;
+        }
+        // No early return on missing landmarks: a frame may still have a ball.
         if (frame.landmarks) {
             ctx.strokeStyle = "#22c55e";
             ctx.lineWidth = 3;
@@ -57,7 +60,7 @@ export function PoseOverlay({ frameData, currentTime, width, height }: Props) {
     , [frameData, currentTime, width, height]);
     
     return (
-        <canvas ref={canvasRef} width={width} height={height} className="absolute top-0 left-0 pointer-events-none" />
+        <canvas ref={canvasRef} width={width} height={height} className="pointer-events-none absolute inset-0 h-full w-full" />
     )
 
 }
