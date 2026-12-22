@@ -19,6 +19,8 @@ export default function UploadPage() {
   const [currentTime, setCurrentTime] = useState(0);
   const [status, setStatus] = useState<Status>("idle");
   const [analysis, setAnalysis] = useState<AnalysisResponse | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [fileError, setFileError] = useState("");
 
   // Track the playhead only while a clip is loaded, in sync with the video's
   // own frames (requestVideoFrameCallback) instead of a free-running rAF loop
@@ -62,7 +64,19 @@ export default function UploadPage() {
     }
   }
 
+  const ACCEPTED = ["video/mp4", "video/quicktime", "video/webm"];
+  const MAX_MB = 200;
+
   function onFile(f: File) {
+    if (!ACCEPTED.includes(f.type)) {
+      setFileError(`"${f.name}" is not a supported video — use .mp4, .mov or .webm`);
+      return;
+    }
+    if (f.size > MAX_MB * 1024 * 1024) {
+      setFileError(`"${f.name}" is ${(f.size / 1024 / 1024).toFixed(0)} MB — the limit is ${MAX_MB} MB`);
+      return;
+    }
+    setFileError("");
     fileRef.current = f;
     setStatus("idle");
     setAnalysis(null);
@@ -75,15 +89,38 @@ export default function UploadPage() {
   return (
     <main className="mx-auto max-w-3xl px-4 py-8">
       <h1 className="text-2xl font-semibold">Upload</h1>
-      <input
-        type="file"
-        accept="video/mp4,video/quicktime,video/webm"
-        className="mt-4 block"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
+      <label
+        className={`mt-4 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-10 text-center transition ${
+          dragOver
+            ? "border-blue-500 bg-blue-50 dark:bg-blue-950/30"
+            : "border-zinc-300 hover:border-zinc-400 dark:border-zinc-700"
+        }`}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOver(false);
+          const f = e.dataTransfer.files?.[0];
           if (f) onFile(f);
         }}
-      />
+      >
+        <span className="font-medium">Drag a clip here, or click to choose</span>
+        <span className="mt-1 text-sm text-zinc-500">.mp4 · .mov · .webm — up to {MAX_MB} MB</span>
+        <input
+          type="file"
+          accept="video/mp4,video/quicktime,video/webm"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) onFile(f);
+            e.target.value = ""; // allow re-choosing the same file
+          }}
+        />
+      </label>
+      {fileError && <p className="mt-2 text-sm text-red-600">{fileError}</p>}
       {src && (
         <div className="mt-6 space-y-6">
           <div className="relative">
