@@ -20,15 +20,29 @@ export default function UploadPage() {
   const [status, setStatus] = useState<Status>("idle");
   const [analysis, setAnalysis] = useState<AnalysisResponse | null>(null);
 
+  // Track the playhead only while a clip is loaded, in sync with the video's
+  // own frames (requestVideoFrameCallback) instead of a free-running rAF loop
+  // that re-rendered the page 60×/s even with no video on screen.
   useEffect(() => {
-    let raf: number;
+    const video = videoRef.current;
+    if (!src || !video) return;
+    let handle = 0;
+    let cancelled = false;
+    const useRVFC = "requestVideoFrameCallback" in video;
     const tick = () => {
-      if (videoRef.current) setCurrentTime(videoRef.current.currentTime);
-      raf = requestAnimationFrame(tick);
+      if (cancelled) return;
+      setCurrentTime(video.currentTime);
+      handle = useRVFC
+        ? video.requestVideoFrameCallback(tick)
+        : requestAnimationFrame(tick);
     };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, []);
+    tick();
+    return () => {
+      cancelled = true;
+      if (useRVFC) video.cancelVideoFrameCallback(handle);
+      else cancelAnimationFrame(handle);
+    };
+  }, [src]);
 
   // The real data path: once the clip's duration is known, send the file to
   // /api/analyze and render whatever the contract returns. No local fakes.
