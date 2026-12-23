@@ -89,29 +89,52 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
     body_norm = abs(_mid_y(first, L_ANKLE, R_ANKLE) - _mid_y(first, L_SHOULDER, R_SHOULDER))
     m_per_unit = (1.75 * 0.80) / body_norm if body_norm > 0.05 else 0.0
 
-    # --- phases from the hip trajectory ---
-    baseline = sorted(hip_y[: max(3, len(hip_y) // 5)])[len(hip_y[: max(3, len(hip_y) // 5)]) // 2]
-    peak_i = min(range(len(hip_y)), key=lambda i: hip_y[i])
-    rise = baseline - hip_y[peak_i]  # how far the hips actually rose
+    # --- phases ---
+    # Take-off and landing come from the ANKLES, not the hips: hips start
+    # rising while the feet are still planted (the crouch extending), so
+    # hip-based timing marked "jump" too early and "landing" too late. Feet
+    # off the floor is the physical definition of airborne.
+    floor_level = sorted(ankle_y)[int(len(ankle_y) * 0.8)]  # robust "standing" ankle line
+    ankle_apex_i = min(range(len(ankle_y)), key=lambda i: ankle_y[i])
+    lift = floor_level - ankle_y[ankle_apex_i]
+    airborne = floor_level - lift * 0.3  # ankles clearly off the floor line
 
-    jump_i = 0
-    for i in range(peak_i, -1, -1):  # walk back from the peak to the take-off
-        if hip_y[i] >= baseline - rise * 0.1:
-            jump_i = i
-            break
-    landing_i = len(hip_y) - 1
-    for i in range(peak_i, len(hip_y)):
-        if hip_y[i] >= baseline - rise * 0.1:
-            landing_i = i
-            break
+    peak_i = min(range(len(hip_y)), key=lambda i: hip_y[i])  # body apex stays hip-based
+    rise = (sorted(hip_y)[int(len(hip_y) * 0.8)]) - hip_y[peak_i]
 
-    # Release = the shooting wrist's highest point up to just after the peak.
+    if lift > 0.01:  # a real jump: feet visibly left the floor
+        jump_i = 0
+        for i in range(ankle_apex_i, -1, -1):  # last planted frame before flight
+            if ankle_y[i] >= airborne:
+                jump_i = i
+                break
+        landing_i = len(ankle_y) - 1
+        for i in range(ankle_apex_i, len(ankle_y)):  # first planted frame after flight
+            if ankle_y[i] >= airborne:
+                landing_i = i
+                break
+    else:  # set shot / barely-off-the-floor: fall back to the hip trajectory
+        baseline = sorted(hip_y[: max(3, len(hip_y) // 5)])[len(hip_y[: max(3, len(hip_y) // 5)]) // 2]
+        jump_i = next((i for i in range(peak_i, -1, -1) if hip_y[i] >= baseline - rise * 0.1), 0)
+        landing_i = next((i for i in range(peak_i, len(hip_y)) if hip_y[i] >= baseline - rise * 0.1), len(hip_y) - 1)
+
+    # Release = the shooting wrist's apex while it is actually a shot: wrist
+    # above the shoulders (filters dribbles/wind-up), searched from just
+    # before take-off to a touch past the body apex — a real release happens
+    # around the apex, never on the way down to the landing.
     def wrist_y(f: dict) -> float:
         lm = f["landmarks"]
         return min(lm[L_WRIST]["y"], lm[R_WRIST]["y"])
 
-    search_end = min(len(tracked) - 1, landing_i)
-    release_i = min(range(jump_i, search_end + 1), key=lambda i: wrist_y(tracked[i]), default=peak_i)
+    def shoulder_y(f: dict) -> float:
+        return _mid_y(f["landmarks"], L_SHOULDER, R_SHOULDER)
+
+    lo = max(0, jump_i - 3)
+    hi = min(len(tracked) - 1, max(peak_i + 8, jump_i + 1), landing_i)
+    window = range(lo, hi + 1)
+    overhead = [i for i in window if wrist_y(tracked[i]) < shoulder_y(tracked[i])]
+    release_i = min(overhead or window, key=lambda i: wrist_y(tracked[i]))
+    release_i = max(release_i, jump_i)  # never before the take-off frame
 
     def phase(name: str, i: int) -> dict:
         return {"name": name, "t": round(ts[i], 2), "frame": i}
@@ -153,6 +176,26 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
         metrics.insert(2, {"key": "releaseHeight", "label": "Release height (est.)", "value": round(release_height_m, 2), "unit": " m"})
 
     # --- scores: distance from the ideal band, never a black box ---
+    # Scoring requires BOTH detections: a shot can't be judged if the ball was
+    # never seen (wrong-colored ball, bad light, out of frame). Phases and
+    # pose metrics still render — only the verdict is withheld.
+    ball_frames = sum(1 for f in frames if f.get("ball"))
+    if ball_frames < max(5, int(len(frames) * 0.03)):
+        return {
+            "overall": 0,
+            "scores": {"release": 0, "jump": 0, "balance": 0, "footwork": 0},
+            "phases": phases,
+            "metrics": metrics,
+            "feedback": {
+                "pros": [],
+                "improve": [
+                    "Ball not detected — scoring needs both the player and the ball visible",
+                    "Use a standard orange ball, good light, and keep it in frame through the shot",
+                ],
+            },
+            "frames": frames,
+        }
+
     scores = {
         "release": _clamp_score(release_angle, 45, 60, 30),
         "jump": _clamp_score(jump_height_m * 100, 25, 80, 40),
