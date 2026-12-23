@@ -170,48 +170,62 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
     held_flags = [holds_ball(f) for f in tracked]
     held_total = sum(held_flags)
 
-    # Textbook shot sequence (user rule: no sequence = no release):
-    #   LOAD   — ball held clearly below the shoulders (the dip)
-    #   LIFT   — later, ball held above the shoulders (the set point)
-    #   RELEASE— after the lift, the ball leaves the hands while still high.
-    # A pass leaves the hands at chest height (no lift->high release); a
-    # dribble leaves downward. Both fail this sequence by construction.
-    def ball_above_shoulders(i: int) -> bool:
-        b = tracked[i].get("ball")
-        return bool(b) and b["y"] < shoulder_y(tracked[i]) - 0.02
+    # POSE-FIRST textbook grammar (user rule, revised for occlusion and odd
+    # camera angles: the ball often hides behind the body, but MediaPipe sees
+    # the PERSON from any angle). The sequence is read from the wrists:
+    #   LOAD    — both hands clearly below the shoulders (the dip)
+    #   LIFT    — the shooting wrist rises above the shoulders (set point)
+    #   RELEASE — the wrist reaches its apex after the lift, still high.
+    # The ball then only CONFIRMS (held near a hand at any moment up to the
+    # release — even just during the load) and, when its track is dense,
+    # refines the exact release frame. A pass never lifts; a dribble never
+    # sets — both still fail, purely on pose.
+    def wrists_below(i: int) -> bool:
+        lm = tracked[i]["landmarks"]
+        s = shoulder_y(tracked[i])
+        return lm[L_WRIST]["y"] > s + 0.05 and lm[R_WRIST]["y"] > s + 0.05
 
-    def ball_below_shoulders(i: int) -> bool:
-        b = tracked[i].get("ball")
-        return bool(b) and b["y"] > shoulder_y(tracked[i]) + 0.06
+    def wrist_above(i: int) -> bool:
+        return wrist_y(tracked[i]) < shoulder_y(tracked[i]) - 0.02
 
-    load_i = next((i for i in range(len(tracked)) if held_flags[i] and ball_below_shoulders(i)), None)
-    lift_i = None
-    if load_i is not None:
-        lift_i = next((i for i in range(load_i + 1, len(tracked)) if held_flags[i] and ball_above_shoulders(i)), None)
+    pose_load_i = next((i for i in range(len(tracked)) if wrists_below(i)), None)
+    pose_lift_i = None
+    if pose_load_i is not None:
+        pose_lift_i = next((i for i in range(pose_load_i + 1, len(tracked)) if wrist_above(i)), None)
 
+    pose_release_i = None
+    if pose_lift_i is not None:
+        seg_end = min(len(tracked) - 1, max(peak_i + 10, pose_lift_i + 1), landing_i if landing_i > pose_lift_i else len(tracked) - 1)
+        seg = range(pose_lift_i, seg_end + 1)
+        pose_release_i = min(seg, key=lambda i: wrist_y(tracked[i]))
+    shot_form_ok = pose_release_i is not None
+
+    # Ball refinement: if the ball track is dense around the set point, the
+    # frame where the held ball separates is the exact release.
     shot_release_i = None
-    if lift_i is not None:
-        lifted = [i for i in range(lift_i, len(tracked)) if held_flags[i] and ball_above_shoulders(i)]
-        if lifted:
-            cand = lifted[-1] + 1  # first frame after the ball leaves the hands
-            if cand < len(tracked):
-                b = tracked[cand].get("ball")
-                # still high (or flew out of track upward) = a shot, not a drop
-                if b is None or b["y"] < shoulder_y(tracked[cand]):
-                    shot_release_i = min(cand, len(tracked) - 1)
-    shot_form_ok = shot_release_i is not None
+    if shot_form_ok:
+        lifted_held = [i for i in range(pose_lift_i, pose_release_i + 1) if held_flags[i]]
+        if lifted_held:
+            cand = min(lifted_held[-1] + 1, len(tracked) - 1)
+            b = tracked[cand].get("ball")
+            if b is None or b["y"] < shoulder_y(tracked[cand]):
+                shot_release_i = cand
+
+    # Ball confirmation: held near a hand at least twice, any time from just
+    # before the load through the release (occlusion at release is fine).
+    confirm_lo = max(0, (pose_load_i or 0) - 15)
+    confirm_hi = pose_release_i if pose_release_i is not None else len(tracked) - 1
+    ball_confirmed = sum(1 for i in range(confirm_lo, confirm_hi + 1) if held_flags[i]) >= 2
 
     lo = max(0, jump_i - 3)
     hi = min(len(tracked) - 1, max(peak_i + 8, jump_i + 1), landing_i)
     window = range(lo, hi + 1)
     if shot_release_i is not None:
-        # Sequence-confirmed release: the ball left the hands above the
-        # shoulders after a load->lift. The exact frame, by definition.
-        release_i = min(shot_release_i, hi) if shot_release_i >= lo else shot_release_i
-    elif [i for i in window if held_flags[i]]:
-        held_in_window = [i for i in window if held_flags[i]]
-        # The moment the ball leaves the hands — the real release.
-        release_i = min(max(held_in_window) + 1, hi)
+        # Ball-confirmed release: the ball left the hands after the set point.
+        release_i = shot_release_i
+    elif shot_form_ok:
+        # Ball occluded around the release: the pose apex is the release.
+        release_i = pose_release_i
     else:
         # Ball tracking too sparse here: fall back to the wrist apex.
         overhead = [i for i in window if wrist_y(tracked[i]) < shoulder_y(tracked[i])]
@@ -278,15 +292,15 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
             "Ball not detected — scoring needs both the player and the ball visible",
             "Use a standard orange ball, good light, and keep it in frame through the shot",
         ])
-    if held_total < 3:
-        return withhold([
-            "Ball seen, but never in the player's hands — scoring needs a real shooting form",
-            "Make sure the shooter holds the ball in frame before the release",
-        ])
     if not shot_form_ok:
         return withhold([
-            "No shot detected — the textbook sequence load → lift → release was not found",
-            "A pass or dribble is not scored: the ball must dip below the shoulders, rise above them, and leave the hands while high",
+            "No textbook shooting form found — the pose never did load → lift → release",
+            "The hands must start below the shoulders, set above them, and snap through the release",
+        ])
+    if not ball_confirmed:
+        return withhold([
+            "Shooting form found, but the ball was never in the player's hands before the release",
+            "The ball may be mis-detected — orange ball and decent light help; occlusion at the release itself is fine",
         ])
 
     scores = {
