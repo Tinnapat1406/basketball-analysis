@@ -228,6 +228,66 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
         phase("landing", landing_i),
     ]
 
+    def phase(name: str, i: int) -> dict:
+        return {"name": name, "t": round(ts[i], 2), "frame": i}
+
+    phases = [
+        phase("jump", jump_i),
+        phase("release", release_i),
+        phase("peak", peak_i),
+        phase("landing", landing_i),
+    ]
+
+    # --- scores: distance from the ideal band, never a black box ---
+    # Scoring requires BOTH detections: a shot can't be judged if the ball was
+    # never seen (wrong-colored ball, bad light, out of frame). Phases and
+    # pose metrics still render — only the verdict is withheld.
+    ball_frames = sum(1 for f in frames if f.get("ball"))
+
+    def withhold(reasons: list[str]) -> dict:
+        print(f"[trace] WITHHELD: {reasons[0]}", flush=True)
+        return {
+            "overall": 0,
+            "scores": {"release": 0, "jump": 0, "balance": 0, "footwork": 0},
+            "phases": phases,
+            "metrics": [],
+            "feedback": {"pros": [], "improve": reasons},
+            "frames": frames,
+        }
+
+    if ball_frames < max(5, int(len(frames) * 0.03)):
+        return withhold([
+            "Ball not detected — scoring needs both the player and the ball visible",
+            "Use a standard orange ball, good light, and keep it in frame through the shot",
+        ])
+    if not shot_form_ok:
+        return withhold([
+            "No textbook shooting form found — the pose never did load → lift → release",
+            "The hands must start below the shoulders, set above them, and snap through the release",
+        ])
+    if not ball_confirmed:
+        return withhold([
+            "Shooting form found, but the ball was never in the player's hands before the release",
+            "The ball may be mis-detected — orange ball and decent light help; occlusion at the release itself is fine",
+        ])
+
+    return _verdict(frames, tracked, ts, hip_y, hip_x, m_per_unit,
+                    w_lo, jump_i, release_i, peak_i, landing_i, rise, phases,
+                    trace=dict(duration=duration,
+                               pose_load_i=pose_load_i, pose_lift_i=pose_lift_i,
+                               pose_release_i=pose_release_i, shot_release_i=shot_release_i,
+                               held_total=held_total))
+
+
+def _verdict(frames, tracked, ts, hip_y, hip_x, m_per_unit,
+             w_lo, jump_i, release_i, peak_i, landing_i, rise, phases=None, trace=None):
+    if phases is None:
+        phases = [
+            {"name": n, "t": round(ts[i], 2), "frame": i}
+            for n, i in (("jump", jump_i), ("release", release_i), ("peak", peak_i), ("landing", landing_i))
+        ]
+    """Metrics + scores + feedback for GIVEN phase indices — shared by the
+    automatic pipeline and /rescore (user-corrected markers)."""
     # --- metrics at those moments ---
     rl = tracked[release_i]["landmarks"]
     right_handed = rl[R_WRIST]["y"] <= rl[L_WRIST]["y"]
@@ -259,38 +319,6 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
         metrics.insert(2, {"key": "releaseHeight", "label": "Release height (est.)", "value": round(release_height_m, 2), "unit": " m"})
 
     # --- scores: distance from the ideal band, never a black box ---
-    # Scoring requires BOTH detections: a shot can't be judged if the ball was
-    # never seen (wrong-colored ball, bad light, out of frame). Phases and
-    # pose metrics still render — only the verdict is withheld.
-    ball_frames = sum(1 for f in frames if f.get("ball"))
-
-    def withhold(reasons: list[str]) -> dict:
-        print(f"[trace] WITHHELD: {reasons[0]}", flush=True)
-        return {
-            "overall": 0,
-            "scores": {"release": 0, "jump": 0, "balance": 0, "footwork": 0},
-            "phases": phases,
-            "metrics": metrics,
-            "feedback": {"pros": [], "improve": reasons},
-            "frames": frames,
-        }
-
-    if ball_frames < max(5, int(len(frames) * 0.03)):
-        return withhold([
-            "Ball not detected — scoring needs both the player and the ball visible",
-            "Use a standard orange ball, good light, and keep it in frame through the shot",
-        ])
-    if not shot_form_ok:
-        return withhold([
-            "No textbook shooting form found — the pose never did load → lift → release",
-            "The hands must start below the shoulders, set above them, and snap through the release",
-        ])
-    if not ball_confirmed:
-        return withhold([
-            "Shooting form found, but the ball was never in the player's hands before the release",
-            "The ball may be mis-detected — orange ball and decent light help; occlusion at the release itself is fine",
-        ])
-
     scores = {
         "release": _clamp_score(release_angle, 45, 60, 30),
         "jump": _clamp_score(jump_height_m * 100, 25, 80, 40),
@@ -312,19 +340,20 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
     if elbow_at_release < 150:
         improve.append("Extend the elbow fully at release")
 
-    # One decision-trace line per analysis in the server log — enough to see
-    # WHY a phase landed where it did without re-running anything.
     def _t(i):
         return None if i is None else round(ts[i], 2)
-    print(
-        "[trace] dur={:.1f}s tracked={}/{} ball_frames={} held={} | "
-        "pose load={} lift={} apex={} | ball_sep={} | final jump={} release={} peak={} landing={}".format(
-            duration, len(tracked), len(frames), ball_frames, held_total,
-            _t(pose_load_i), _t(pose_lift_i), _t(pose_release_i), _t(shot_release_i),
-            _t(jump_i), _t(release_i), _t(peak_i), _t(landing_i),
-        ),
-        flush=True,
-    )
+    if trace is not None:
+        print(
+            "[trace] dur={:.1f}s tracked={}/{} held={} | pose load={} lift={} apex={} | ball_sep={} | "
+            "final jump={} release={} peak={} landing={}".format(
+                trace["duration"], len(tracked), len(frames), trace["held_total"],
+                _t(trace["pose_load_i"]), _t(trace["pose_lift_i"]), _t(trace["pose_release_i"]),
+                _t(trace["shot_release_i"]), _t(jump_i), _t(release_i), _t(peak_i), _t(landing_i),
+            ),
+            flush=True,
+        )
+    else:
+        print(f"[trace] RESCORE jump={_t(jump_i)} release={_t(release_i)} peak={_t(peak_i)} landing={_t(landing_i)}", flush=True)
 
     return {
         "overall": overall,
@@ -334,3 +363,34 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
         "feedback": {"pros": pros, "improve": improve},
         "frames": frames,
     }
+
+
+def rescore(frames: list[dict[str, Any]], duration: float, phase_times: dict[str, float]) -> dict[str, Any]:
+    """User-corrected phase markers → fresh metrics/scores/feedback.
+
+    The user has visually aligned jump/release/peak/landing against the
+    skeleton overlay, so their times are TRUTH here: no form gates, no
+    auto-detection — just honest computation at the given moments."""
+    tracked = [f for f in frames if f.get("landmarks")]
+    if len(tracked) < 5:
+        raise ValueError("not enough tracked frames to rescore")
+    ts = [f["t"] for f in tracked]
+    hip_y = _smooth([_mid_y(f["landmarks"], L_HIP, R_HIP) for f in tracked])
+    hip_x = _smooth([(f["landmarks"][L_HIP]["x"] + f["landmarks"][R_HIP]["x"]) / 2 for f in tracked])
+    first = tracked[0]["landmarks"]
+    body_norm = abs(_mid_y(first, L_ANKLE, R_ANKLE) - _mid_y(first, L_SHOULDER, R_SHOULDER))
+    m_per_unit = (1.75 * 0.80) / body_norm if body_norm > 0.05 else 0.0
+
+    def idx_at(t: float) -> int:
+        return min(range(len(ts)), key=lambda i: abs(ts[i] - t))
+
+    jump_i = idx_at(phase_times.get("jump", 0.0))
+    release_i = idx_at(phase_times.get("release", phase_times.get("jump", 0.0)))
+    peak_i = idx_at(phase_times.get("peak", phase_times.get("release", 0.0)))
+    landing_i = idx_at(phase_times.get("landing", duration))
+    w_lo = idx_at(max(0.0, ts[jump_i] - 2.0))
+    win_hip = hip_y[w_lo : max(landing_i, w_lo + 1) + 1]
+    rise = (sorted(win_hip)[int(len(win_hip) * 0.8)] - hip_y[peak_i]) if win_hip else 0.0
+
+    return _verdict(frames, tracked, ts, hip_y, hip_x, m_per_unit,
+                    w_lo, jump_i, release_i, peak_i, landing_i, max(0.0, rise))
