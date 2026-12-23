@@ -4,25 +4,18 @@
 // Replays scores/metrics/feedback; the clip itself isn't kept (blob URLs die
 // with the page), so there is no video here by design.
 
-import { useEffect, useState } from "react";
-import { listSessions, deleteSession, type StoredAnalysis } from "@/lib/analysis-store";
+import { useState } from "react";
+import { useSessions, deleteSession } from "@/lib/analysis-store";
 import { ShotScore } from "@/components/ShotScore";
 import { MetricsCard } from "@/components/MetricsCard";
 import { FeedbackPanel } from "@/components/FeedbackPanel";
 
 export default function HistoryPage() {
-  const [sessions, setSessions] = useState<StoredAnalysis[]>([]);
+  const sessions = useSessions(); // live view of the store; empty during SSR
   const [openId, setOpenId] = useState<string | null>(null);
-  const [loaded, setLoaded] = useState(false);
-
-  useEffect(() => {
-    setSessions(listSessions()); // localStorage is client-only — read after mount
-    setLoaded(true);
-  }, []);
 
   function remove(id: string) {
-    deleteSession(id);
-    setSessions(listSessions());
+    deleteSession(id); // the store notifies; the list re-renders itself
     if (openId === id) setOpenId(null);
   }
 
@@ -30,7 +23,7 @@ export default function HistoryPage() {
     <main className="mx-auto max-w-3xl px-4 py-12">
       <h1 className="text-2xl font-semibold">History</h1>
 
-      {loaded && sessions.length === 0 && (
+      {sessions.length === 0 && (
         <p className="mt-3 text-zinc-600 dark:text-zinc-400">
           No sessions yet. Analyze a shot on the Upload page and it will show up here.
         </p>

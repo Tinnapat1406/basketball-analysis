@@ -4,6 +4,7 @@
 // clip and would blow the ~5 MB quota after a handful of sessions. History
 // therefore replays scores/metrics/feedback, not the overlay.
 
+import { useSyncExternalStore } from "react";
 import type { Feedback, Metric, Phase, Scores } from "@/lib/types";
 
 export interface StoredAnalysis {
@@ -20,6 +21,31 @@ export interface StoredAnalysis {
 
 const KEY = "bball.sessions.v1";
 const MAX_SESSIONS = 50; // oldest dropped first — keeps quota and lists sane
+
+// --- change notification so React re-reads after save/delete ---
+const listeners = new Set<() => void>();
+let cache: StoredAnalysis[] | null = null;
+const EMPTY: StoredAnalysis[] = [];
+
+function emit() {
+  cache = null;
+  listeners.forEach((l) => l());
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function snapshot(): StoredAnalysis[] {
+  if (cache === null) cache = read();
+  return cache;
+}
+
+/** Sessions as React state: re-renders on save/delete, empty during SSR. */
+export function useSessions(): StoredAnalysis[] {
+  return useSyncExternalStore(subscribe, snapshot, () => EMPTY);
+}
 
 function read(): StoredAnalysis[] {
   if (typeof window === "undefined") return [];
@@ -57,9 +83,11 @@ export function saveSession(s: Omit<StoredAnalysis, "id" | "savedAt">): StoredAn
   };
   const sessions = [session, ...read()].slice(0, MAX_SESSIONS);
   write(sessions);
+  emit();
   return session;
 }
 
 export function deleteSession(id: string) {
   write(read().filter((s) => s.id !== id));
+  emit();
 }
