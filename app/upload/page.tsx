@@ -7,7 +7,9 @@ import { ShotScore } from "@/components/ShotScore";
 import { MetricsCard } from "@/components/MetricsCard";
 import { FeedbackPanel } from "@/components/FeedbackPanel";
 import { PoseOverlay } from "@/components/PoseOverlay";
+import Link from "next/link";
 import type { AnalysisResponse } from "@/app/api/analyze/route";
+import { saveSession } from "@/lib/analysis-store";
 import type { Feedback, Metric, Phase, PhaseName, Scores } from "@/lib/types";
 
 type Status = "idle" | "analyzing" | "done" | "error";
@@ -27,6 +29,7 @@ export default function UploadPage() {
     overall: number; scores: Scores; metrics: Metric[]; feedback: Feedback;
   } | null>(null);
   const [rescoreNote, setRescoreNote] = useState("");
+  const [saved, setSaved] = useState(false);
   const rescoreTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [fileError, setFileError] = useState("");
@@ -72,6 +75,7 @@ export default function UploadPage() {
       setPhases(body.phases); // seed the draggable markers with the AI's times
       setVerdict({ overall: body.overall, scores: body.scores, metrics: body.metrics, feedback: body.feedback });
       setRescoreNote("");
+      setSaved(false); // a fresh analysis is unsaved until the user says so
       setStatus("done");
     } catch {
       setStatus("error");
@@ -81,6 +85,7 @@ export default function UploadPage() {
   // Drag a marker: update locally at once, re-score on the backend after the
   // hand settles (400 ms) — the user's corrected times are the truth.
   function onPhaseChange(name: PhaseName, t: number) {
+    setSaved(false); // corrected timing = a new, unsaved result
     setPhases((prev) => prev.map((p) => (p.name === name ? { ...p, t: Math.round(t * 100) / 100 } : p)));
     if (!analysis) return;
     if (rescoreTimer.current) clearTimeout(rescoreTimer.current);
@@ -188,7 +193,7 @@ export default function UploadPage() {
             )}
           </div>
 
-          <div className="text-center">
+          <div className="flex items-center justify-center gap-3">
             <button
               onClick={() => fileRef.current && duration > 0 && void analyze(fileRef.current, duration)}
               disabled={status === "analyzing" || duration === 0}
@@ -196,6 +201,27 @@ export default function UploadPage() {
             >
               {status === "analyzing" ? "Analyzing…" : analysis ? "Re-analyze" : "Analyze"}
             </button>
+            {analysis && status === "done" && (
+              <button
+                onClick={() => {
+                  const v = verdict ?? analysis;
+                  saveSession({
+                    fileName: fileRef.current?.name ?? "clip",
+                    duration,
+                    overall: v.overall,
+                    scores: v.scores,
+                    phases, // the corrected marker times, not the AI's first guess
+                    metrics: v.metrics,
+                    feedback: v.feedback,
+                  });
+                  setSaved(true);
+                }}
+                disabled={saved}
+                className="rounded-full border border-zinc-300 px-6 py-2 font-medium transition hover:border-zinc-400 disabled:opacity-50 dark:border-zinc-700"
+              >
+                {saved ? "Saved to History ✓" : "Save to History"}
+              </button>
+            )}
           </div>
 
           {status === "analyzing" && (
@@ -261,6 +287,14 @@ export default function UploadPage() {
                 ))}
               </div>
               <FeedbackPanel feedback={(verdict ?? analysis).feedback} />
+              {saved && (
+                <p className="text-center text-sm text-zinc-500">
+                  Saved — see{" "}
+                  <Link href="/history" className="underline hover:text-zinc-700 dark:hover:text-zinc-300">
+                    History
+                  </Link>
+                </p>
+              )}
             </>
           )}
         </div>
