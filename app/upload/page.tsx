@@ -67,7 +67,11 @@ export default function UploadPage() {
       form.append("duration", String(clipDuration));
       const res = await fetch("/api/analyze", { method: "POST", body: form });
       if (!res.ok) throw new Error(`analyze failed: ${res.status}`);
-      setAnalysis((await res.json()) as AnalysisResponse);
+      const body = (await res.json()) as AnalysisResponse;
+      setAnalysis(body);
+      setPhases(body.phases); // seed the draggable markers with the AI's times
+      setVerdict({ overall: body.overall, scores: body.scores, metrics: body.metrics, feedback: body.feedback });
+      setRescoreNote("");
       setStatus("done");
     } catch {
       setStatus("error");
