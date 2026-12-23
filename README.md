@@ -242,3 +242,24 @@ One analysis response carries everything the UI needs:
 2. **Phases anchor everything.** A metric, a score or a suggestion without a timeline position isn't actionable.
 3. **Process once, replay forever.** Landmarks and ball positions are stored per frame, so overlays and re-scoring never re-run the vision pipeline.
 4. **One JSON contract.** The frontend never computes basketball logic; the backend never renders. The analysis response is the whole interface.
+
+## Running the real backend
+
+The analysis service is FastAPI + MediaPipe (see `python/`). To use it instead of the built-in mock:
+
+```bash
+# 1) one-time setup
+cd python
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+# download the pose model into python/models/pose_landmarker_full.task
+curl -L -o models/pose_landmarker_full.task \
+  https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task
+
+# 2) run it
+.venv/bin/uvicorn app.main:app --port 8000
+
+# 3) point the frontend at it
+BACKEND_URL=http://127.0.0.1:8000 npm run dev
+```
+
+Without `BACKEND_URL` the frontend falls back to the mock analysis, so the UI always works.
