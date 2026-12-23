@@ -191,9 +191,13 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
         if not ball or not f["landmarks"]:
             return False
         lm = f["landmarks"]
-        reach = ball["r"] * 3 + 0.04
-        for w in (L_WRIST, R_WRIST):
-            if math.hypot(ball["x"] - lm[w]["x"], ball["y"] - lm[w]["y"]) < reach:
+        reach = ball["r"] * 3.5 + 0.06  # hands often half-occlude a held ball
+        mid = {
+            "x": (lm[L_WRIST]["x"] + lm[R_WRIST]["x"]) / 2,
+            "y": (lm[L_WRIST]["y"] + lm[R_WRIST]["y"]) / 2,
+        }
+        for pt in (lm[L_WRIST], lm[R_WRIST], mid):  # two-hand hold sits between wrists
+            if math.hypot(ball["x"] - pt["x"], ball["y"] - pt["y"]) < reach:
                 return True
         return False
 

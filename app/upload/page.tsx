@@ -169,7 +169,6 @@ export default function UploadPage() {
               ref={videoRef}
               onLoadedMetadata={(d) => {
                 setDuration(d);
-                if (fileRef.current) void analyze(fileRef.current, d);
                 const v = videoRef.current;
                 if (v) setDims({ w: v.videoWidth, h: v.videoHeight });
               }}
@@ -185,6 +184,16 @@ export default function UploadPage() {
             )}
           </div>
 
+          <div className="text-center">
+            <button
+              onClick={() => fileRef.current && duration > 0 && void analyze(fileRef.current, duration)}
+              disabled={status === "analyzing" || duration === 0}
+              className="rounded-full bg-blue-600 px-6 py-2 font-medium text-white transition hover:bg-blue-700 disabled:opacity-40"
+            >
+              {status === "analyzing" ? "Analyzing…" : analysis ? "Re-analyze" : "Analyze"}
+            </button>
+          </div>
+
           {status === "analyzing" && (
             <p className="animate-pulse text-center text-zinc-500">Analyzing…</p>
           )}
@@ -198,6 +207,26 @@ export default function UploadPage() {
                 Try again
               </button>
             </p>
+          )}
+
+          {analysis && status === "done" && (verdict ?? analysis).overall === 0 && (verdict ?? analysis).feedback.improve.length > 0 && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
+              <p className="font-medium">Scores withheld:</p>
+              <ul className="mt-1 list-disc pl-5">
+                {(verdict ?? analysis).feedback.improve.map((r) => (
+                  <li key={r}>{r}</li>
+                ))}
+              </ul>
+              <p className="mt-2">
+                If the timing markers below look right (drag them until the skeleton matches), you can override:
+              </p>
+              <button
+                onClick={() => onPhaseChange("release", phases.find((p) => p.name === "release")?.t ?? 0)}
+                className="mt-2 rounded-full bg-amber-600 px-4 py-1.5 font-medium text-white transition hover:bg-amber-700"
+              >
+                Score at my markers
+              </button>
+            </div>
           )}
 
           {analysis && status === "done" && (
