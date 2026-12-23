@@ -53,6 +53,24 @@ export async function POST(request: Request) {
   if (!(file instanceof File)) {
     return Response.json({ error: "expected multipart form data with a 'file' field" }, { status: 400 });
   }
+
+  // Real backend first: when BACKEND_URL points at the FastAPI service the
+  // clip is forwarded there and its answer (same contract, real landmarks)
+  // is returned untouched. Without it, the mock below keeps the UI alive.
+  const backend = process.env.BACKEND_URL;
+  if (backend) {
+    const upstream = new FormData();
+    upstream.append("file", file, file.name);
+    const res = await fetch(`${backend.replace(/\/$/, "")}/analyze`, {
+      method: "POST",
+      body: upstream,
+    }).catch(() => null);
+    if (!res) {
+      return Response.json({ error: "analysis backend unreachable" }, { status: 502 });
+    }
+    return Response.json(await res.json(), { status: res.status });
+  }
+
   const duration = Number(form?.get("duration")) || 2.4;
 
   // Phases as fractions of the clip, mirroring a real shot's shape.
