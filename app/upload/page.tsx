@@ -8,6 +8,8 @@ import { MetricsCard } from "@/components/MetricsCard";
 import { FeedbackPanel } from "@/components/FeedbackPanel";
 import { PoseOverlay } from "@/components/PoseOverlay";
 import type { AnalysisResponse } from "@/app/api/analyze/route";
+import { saveSession } from "@/lib/analysis-store";
+import Link from "next/link";
 
 type Status = "idle" | "analyzing" | "done" | "error";
 
@@ -58,8 +60,19 @@ export default function UploadPage() {
       form.append("duration", String(clipDuration));
       const res = await fetch("/api/analyze", { method: "POST", body: form });
       if (!res.ok) throw new Error(`analyze failed: ${res.status}`);
-      setAnalysis((await res.json()) as AnalysisResponse);
+      const body = (await res.json()) as AnalysisResponse;
+      setAnalysis(body);
       setStatus("done");
+      // Every finished analysis lands in History (frames stay out of storage)
+      saveSession({
+        fileName: file.name,
+        duration: clipDuration,
+        overall: body.overall,
+        scores: body.scores,
+        phases: body.phases,
+        metrics: body.metrics,
+        feedback: body.feedback,
+      });
     } catch {
       setStatus("error");
     }
@@ -184,6 +197,12 @@ export default function UploadPage() {
                 ))}
               </div>
               <FeedbackPanel feedback={analysis.feedback} />
+              <p className="text-center text-sm text-zinc-500">
+                Saved to{" "}
+                <Link href="/history" className="underline hover:text-zinc-700 dark:hover:text-zinc-300">
+                  History
+                </Link>
+              </p>
             </>
           )}
         </div>
