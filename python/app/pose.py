@@ -16,6 +16,8 @@ import mediapipe as mp
 from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision
 
+from .ball import detect_ball
+
 MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "pose_landmarker_full.task"
 
 # Analysis doesn't need every frame of a 60 fps phone clip: ~30 samples/second
@@ -77,7 +79,7 @@ def extract_frames(video_path: str) -> tuple[list[dict[str, Any]], float, float]
                 ]
             else:
                 landmarks = None
-            frames.append({"t": round(t, 4), "landmarks": landmarks, "ball": None})
+            frames.append({"t": round(t, 4), "landmarks": landmarks, "ball": detect_ball(bgr)})
             index += 1
     finally:
         cap.release()
