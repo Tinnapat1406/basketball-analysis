@@ -21,6 +21,7 @@ export default function UploadPage() {
   const [analysis, setAnalysis] = useState<AnalysisResponse | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [fileError, setFileError] = useState("");
+  const [dims, setDims] = useState({ w: 0, h: 0 });
 
   // Track the playhead only while a clip is loaded, in sync with the video's
   // own frames (requestVideoFrameCallback) instead of a free-running rAF loop
@@ -130,15 +131,17 @@ export default function UploadPage() {
               onLoadedMetadata={(d) => {
                 setDuration(d);
                 if (fileRef.current) void analyze(fileRef.current, d);
+                const v = videoRef.current;
+                if (v) setDims({ w: v.videoWidth, h: v.videoHeight });
               }}
               className="w-full rounded-lg bg-black"
             />
-            {analysis && (
+            {analysis && dims.w > 0 && (
               <PoseOverlay
                 frameData={analysis.frames}
                 currentTime={currentTime}
-                width={640}
-                height={360}
+                width={dims.w}
+                height={dims.h}
               />
             )}
           </div>
