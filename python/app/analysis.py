@@ -129,11 +129,35 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
     def shoulder_y(f: dict) -> float:
         return _mid_y(f["landmarks"], L_SHOULDER, R_SHOULDER)
 
+    # "Holding the ball" = the detected ball sits within a hand's reach of a
+    # wrist. This both verifies the person is actually the SHOOTER (ball and
+    # skeleton together in shooting form) and pins the true release: the
+    # first frame where the held ball separates from the hand.
+    def holds_ball(f: dict) -> bool:
+        ball = f.get("ball")
+        if not ball or not f["landmarks"]:
+            return False
+        lm = f["landmarks"]
+        reach = ball["r"] * 3 + 0.04  # ball radius plus a hand's width, normalized
+        for w in (L_WRIST, R_WRIST):
+            if math.hypot(ball["x"] - lm[w]["x"], ball["y"] - lm[w]["y"]) < reach:
+                return True
+        return False
+
+    held_flags = [holds_ball(f) for f in tracked]
+    held_total = sum(held_flags)
+
     lo = max(0, jump_i - 3)
     hi = min(len(tracked) - 1, max(peak_i + 8, jump_i + 1), landing_i)
     window = range(lo, hi + 1)
-    overhead = [i for i in window if wrist_y(tracked[i]) < shoulder_y(tracked[i])]
-    release_i = min(overhead or window, key=lambda i: wrist_y(tracked[i]))
+    held_in_window = [i for i in window if held_flags[i]]
+    if held_in_window:
+        # The moment the ball leaves the hands — the real release.
+        release_i = min(max(held_in_window) + 1, hi)
+    else:
+        # Ball tracking too sparse here: fall back to the wrist apex.
+        overhead = [i for i in window if wrist_y(tracked[i]) < shoulder_y(tracked[i])]
+        release_i = min(overhead or window, key=lambda i: wrist_y(tracked[i]))
     release_i = max(release_i, jump_i)  # never before the take-off frame
 
     def phase(name: str, i: int) -> dict:
@@ -180,21 +204,27 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
     # never seen (wrong-colored ball, bad light, out of frame). Phases and
     # pose metrics still render — only the verdict is withheld.
     ball_frames = sum(1 for f in frames if f.get("ball"))
-    if ball_frames < max(5, int(len(frames) * 0.03)):
+
+    def withhold(reasons: list[str]) -> dict:
         return {
             "overall": 0,
             "scores": {"release": 0, "jump": 0, "balance": 0, "footwork": 0},
             "phases": phases,
             "metrics": metrics,
-            "feedback": {
-                "pros": [],
-                "improve": [
-                    "Ball not detected — scoring needs both the player and the ball visible",
-                    "Use a standard orange ball, good light, and keep it in frame through the shot",
-                ],
-            },
+            "feedback": {"pros": [], "improve": reasons},
             "frames": frames,
         }
+
+    if ball_frames < max(5, int(len(frames) * 0.03)):
+        return withhold([
+            "Ball not detected — scoring needs both the player and the ball visible",
+            "Use a standard orange ball, good light, and keep it in frame through the shot",
+        ])
+    if held_total < 3:
+        return withhold([
+            "Ball seen, but never in the player's hands — scoring needs a real shooting form",
+            "Make sure the shooter holds the ball in frame before the release",
+        ])
 
     scores = {
         "release": _clamp_score(release_angle, 45, 60, 30),
