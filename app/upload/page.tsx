@@ -8,6 +8,7 @@ import { MetricsCard } from "@/components/MetricsCard";
 import { FeedbackPanel } from "@/components/FeedbackPanel";
 import { PoseOverlay } from "@/components/PoseOverlay";
 import type { AnalysisResponse } from "@/app/api/analyze/route";
+import type { Feedback, Metric, Phase, PhaseName, Scores } from "@/lib/types";
 
 type Status = "idle" | "analyzing" | "done" | "error";
 
@@ -19,6 +20,14 @@ export default function UploadPage() {
   const [currentTime, setCurrentTime] = useState(0);
   const [status, setStatus] = useState<Status>("idle");
   const [analysis, setAnalysis] = useState<AnalysisResponse | null>(null);
+  // The live verdict: starts as the AI's answer, replaced when the user drags
+  // a phase marker into alignment and the backend re-scores at their times.
+  const [phases, setPhases] = useState<Phase[]>([]);
+  const [verdict, setVerdict] = useState<{
+    overall: number; scores: Scores; metrics: Metric[]; feedback: Feedback;
+  } | null>(null);
+  const [rescoreNote, setRescoreNote] = useState("");
+  const rescoreTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [fileError, setFileError] = useState("");
   const [dims, setDims] = useState({ w: 0, h: 0 });
@@ -63,6 +72,36 @@ export default function UploadPage() {
     } catch {
       setStatus("error");
     }
+  }
+
+  // Drag a marker: update locally at once, re-score on the backend after the
+  // hand settles (400 ms) — the user's corrected times are the truth.
+  function onPhaseChange(name: PhaseName, t: number) {
+    setPhases((prev) => prev.map((p) => (p.name === name ? { ...p, t: Math.round(t * 100) / 100 } : p)));
+    if (!analysis) return;
+    if (rescoreTimer.current) clearTimeout(rescoreTimer.current);
+    rescoreTimer.current = setTimeout(async () => {
+      const times = Object.fromEntries(
+        (name ? phases.map((p) => (p.name === name ? { ...p, t } : p)) : phases).map((p) => [p.name, p.t]),
+      );
+      try {
+        const res = await fetch("/api/rescore", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ frames: analysis.frames, duration, phases: times }),
+        });
+        if (res.status === 501) {
+          setRescoreNote("Markers adjusted — live re-scoring needs the Python backend (BACKEND_URL)");
+          return;
+        }
+        if (!res.ok) throw new Error(String(res.status));
+        const v = await res.json();
+        setVerdict({ overall: v.overall, scores: v.scores, metrics: v.metrics, feedback: v.feedback });
+        setRescoreNote("Re-scored at your corrected timing ✓");
+      } catch {
+        setRescoreNote("Re-scoring failed — markers kept, scores unchanged");
+      }
+    }, 400);
   }
 
   const ACCEPTED = ["video/mp4", "video/quicktime", "video/webm"];
@@ -164,26 +203,31 @@ export default function UploadPage() {
           {analysis && status === "done" && (
             <>
               <Timeline
-                phases={analysis.phases}
+                phases={phases}
                 duration={duration}
                 currentTime={currentTime}
                 onSeek={(t) => {
                   if (videoRef.current) videoRef.current.currentTime = t;
                 }}
+                onPhaseChange={onPhaseChange}
               />
+              <p className="-mt-3 text-center text-xs text-zinc-400">
+                Drag a marker until the skeleton matches the moment — scores re-analyze live
+                {rescoreNote && <span className="block text-zinc-500">{rescoreNote}</span>}
+              </p>
               <div className="flex flex-wrap justify-center gap-6">
-                <ShotScore label="Overall" score={analysis.overall} />
-                <ShotScore label="Release" score={analysis.scores.release} />
-                <ShotScore label="Jump" score={analysis.scores.jump} />
-                <ShotScore label="Balance" score={analysis.scores.balance} />
-                <ShotScore label="Footwork" score={analysis.scores.footwork} />
+                <ShotScore label="Overall" score={(verdict ?? analysis).overall} />
+                <ShotScore label="Release" score={(verdict ?? analysis).scores.release} />
+                <ShotScore label="Jump" score={(verdict ?? analysis).scores.jump} />
+                <ShotScore label="Balance" score={(verdict ?? analysis).scores.balance} />
+                <ShotScore label="Footwork" score={(verdict ?? analysis).scores.footwork} />
               </div>
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-                {analysis.metrics.map((m) => (
+                {(verdict ?? analysis).metrics.map((m) => (
                   <MetricsCard key={m.key} metric={m} />
                 ))}
               </div>
-              <FeedbackPanel feedback={analysis.feedback} />
+              <FeedbackPanel feedback={(verdict ?? analysis).feedback} />
             </>
           )}
         </div>
