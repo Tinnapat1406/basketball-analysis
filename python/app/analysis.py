@@ -112,39 +112,11 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
     body_norm = abs(_mid_y(first, L_ANKLE, R_ANKLE) - _mid_y(first, L_SHOULDER, R_SHOULDER))
     m_per_unit = (1.75 * 0.80) / body_norm if body_norm > 0.05 else 0.0
 
-    # --- phases ---
-    # Take-off and landing come from the ANKLES, not the hips: hips start
-    # rising while the feet are still planted (the crouch extending), so
-    # hip-based timing marked "jump" too early and "landing" too late. Feet
-    # off the floor is the physical definition of airborne.
-    floor_level = sorted(ankle_y)[int(len(ankle_y) * 0.8)]  # robust "standing" ankle line
-    ankle_apex_i = min(range(len(ankle_y)), key=lambda i: ankle_y[i])
-    lift = floor_level - ankle_y[ankle_apex_i]
-    airborne = floor_level - lift * 0.3  # ankles clearly off the floor line
-
-    peak_i = min(range(len(hip_y)), key=lambda i: hip_y[i])  # body apex stays hip-based
-    rise = (sorted(hip_y)[int(len(hip_y) * 0.8)]) - hip_y[peak_i]
-
-    if lift > 0.01:  # a real jump: feet visibly left the floor
-        jump_i = 0
-        for i in range(ankle_apex_i, -1, -1):  # last planted frame before flight
-            if ankle_y[i] >= airborne:
-                jump_i = i
-                break
-        landing_i = len(ankle_y) - 1
-        for i in range(ankle_apex_i, len(ankle_y)):  # first planted frame after flight
-            if ankle_y[i] >= airborne:
-                landing_i = i
-                break
-    else:  # set shot / barely-off-the-floor: fall back to the hip trajectory
-        baseline = sorted(hip_y[: max(3, len(hip_y) // 5)])[len(hip_y[: max(3, len(hip_y) // 5)]) // 2]
-        jump_i = next((i for i in range(peak_i, -1, -1) if hip_y[i] >= baseline - rise * 0.1), 0)
-        landing_i = next((i for i in range(peak_i, len(hip_y)) if hip_y[i] >= baseline - rise * 0.1), len(hip_y) - 1)
-
-    # Release = the shooting wrist's apex while it is actually a shot: wrist
-    # above the shoulders (filters dribbles/wind-up), searched from just
-    # before take-off to a touch past the body apex — a real release happens
-    # around the apex, never on the way down to the landing.
+    # --- phases, anchored on the shot apex ---
+    # Long clips contain dribbling and setup before the actual shot; "first
+    # load->lift found" latched onto those. The strongest signal of the real
+    # shot is the WRIST APEX — the hands are never higher than at the
+    # release. Anchor there, then read everything else in a window around it.
     def wrist_y(f: dict) -> float:
         lm = f["landmarks"]
         return min(lm[L_WRIST]["y"], lm[R_WRIST]["y"])
@@ -152,16 +124,74 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
     def shoulder_y(f: dict) -> float:
         return _mid_y(f["landmarks"], L_SHOULDER, R_SHOULDER)
 
-    # "Holding the ball" = the detected ball sits within a hand's reach of a
-    # wrist. This both verifies the person is actually the SHOOTER (ball and
-    # skeleton together in shooting form) and pins the true release: the
-    # first frame where the held ball separates from the hand.
+    wy = _smooth([wrist_y(f) for f in tracked], 3)
+    apex_candidates = [i for i in range(len(tracked)) if wy[i] < shoulder_y(tracked[i]) - 0.02]
+    pose_release_i = min(apex_candidates, key=lambda i: wy[i]) if apex_candidates else None
+    shot_form_ok = pose_release_i is not None
+
+    # Everything else lives within ±2 s of the apex — scale drift from the
+    # player walking around earlier in the clip can't contaminate it.
+    if pose_release_i is not None:
+        w_lo = next(i for i in range(len(tracked)) if ts[i] >= ts[pose_release_i] - 2.0)
+        w_hi = max(i for i in range(len(tracked)) if ts[i] <= ts[pose_release_i] + 2.0)
+    else:
+        w_lo, w_hi = 0, len(tracked) - 1
+
+    # LIFT = start of the contiguous above-shoulder run that contains the
+    # apex; LOAD = last both-hands-down frame in the 3 s before the lift.
+    pose_lift_i = None
+    pose_load_i = None
+    if shot_form_ok:
+        i = pose_release_i
+        while i > 0 and wy[i - 1] < shoulder_y(tracked[i - 1]) - 0.02:
+            i -= 1
+        pose_lift_i = i
+
+        def wrists_below(j: int) -> bool:
+            lm = tracked[j]["landmarks"]
+            s = shoulder_y(tracked[j])
+            return lm[L_WRIST]["y"] > s + 0.05 and lm[R_WRIST]["y"] > s + 0.05
+
+        back_lo = next((j for j in range(len(tracked)) if ts[j] >= ts[pose_lift_i] - 3.0), 0)
+        pose_load_i = next((j for j in range(pose_lift_i, back_lo - 1, -1) if wrists_below(j)), None)
+        if pose_load_i is None:
+            shot_form_ok = False  # hands never came down before the set: not a textbook shot
+
+    # Take-off / landing from the ankles, inside the shot window only.
+    win_ankle = ankle_y[w_lo : w_hi + 1]
+    floor_level = sorted(win_ankle)[int(len(win_ankle) * 0.8)]
+    ankle_apex_rel = min(range(len(win_ankle)), key=lambda k: win_ankle[k])
+    ankle_apex_i = w_lo + ankle_apex_rel
+    lift_amt = floor_level - win_ankle[ankle_apex_rel]
+    airborne = floor_level - lift_amt * 0.3
+
+    win_hip = hip_y[w_lo : w_hi + 1]
+    peak_i = w_lo + min(range(len(win_hip)), key=lambda k: win_hip[k])
+    rise = sorted(win_hip)[int(len(win_hip) * 0.8)] - hip_y[peak_i]
+
+    if lift_amt > 0.01:  # a real jump inside the shot window
+        jump_i = w_lo
+        for i in range(ankle_apex_i, w_lo - 1, -1):
+            if ankle_y[i] >= airborne:
+                jump_i = i
+                break
+        landing_i = w_hi
+        for i in range(ankle_apex_i, w_hi + 1):
+            if ankle_y[i] >= airborne:
+                landing_i = i
+                break
+    else:  # set shot: fall back to the hip dip around the apex
+        baseline = sorted(win_hip)[len(win_hip) // 2]
+        jump_i = next((i for i in range(peak_i, w_lo - 1, -1) if hip_y[i] >= baseline - rise * 0.1), w_lo)
+        landing_i = next((i for i in range(peak_i, w_hi + 1) if hip_y[i] >= baseline - rise * 0.1), w_hi)
+
+    # Ball: confirmation + exact release, same roles as before but shot-local.
     def holds_ball(f: dict) -> bool:
         ball = f.get("ball")
         if not ball or not f["landmarks"]:
             return False
         lm = f["landmarks"]
-        reach = ball["r"] * 3 + 0.04  # ball radius plus a hand's width, normalized
+        reach = ball["r"] * 3 + 0.04
         for w in (L_WRIST, R_WRIST):
             if math.hypot(ball["x"] - lm[w]["x"], ball["y"] - lm[w]["y"]) < reach:
                 return True
@@ -170,38 +200,6 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
     held_flags = [holds_ball(f) for f in tracked]
     held_total = sum(held_flags)
 
-    # POSE-FIRST textbook grammar (user rule, revised for occlusion and odd
-    # camera angles: the ball often hides behind the body, but MediaPipe sees
-    # the PERSON from any angle). The sequence is read from the wrists:
-    #   LOAD    — both hands clearly below the shoulders (the dip)
-    #   LIFT    — the shooting wrist rises above the shoulders (set point)
-    #   RELEASE — the wrist reaches its apex after the lift, still high.
-    # The ball then only CONFIRMS (held near a hand at any moment up to the
-    # release — even just during the load) and, when its track is dense,
-    # refines the exact release frame. A pass never lifts; a dribble never
-    # sets — both still fail, purely on pose.
-    def wrists_below(i: int) -> bool:
-        lm = tracked[i]["landmarks"]
-        s = shoulder_y(tracked[i])
-        return lm[L_WRIST]["y"] > s + 0.05 and lm[R_WRIST]["y"] > s + 0.05
-
-    def wrist_above(i: int) -> bool:
-        return wrist_y(tracked[i]) < shoulder_y(tracked[i]) - 0.02
-
-    pose_load_i = next((i for i in range(len(tracked)) if wrists_below(i)), None)
-    pose_lift_i = None
-    if pose_load_i is not None:
-        pose_lift_i = next((i for i in range(pose_load_i + 1, len(tracked)) if wrist_above(i)), None)
-
-    pose_release_i = None
-    if pose_lift_i is not None:
-        seg_end = min(len(tracked) - 1, max(peak_i + 10, pose_lift_i + 1), landing_i if landing_i > pose_lift_i else len(tracked) - 1)
-        seg = range(pose_lift_i, seg_end + 1)
-        pose_release_i = min(seg, key=lambda i: wrist_y(tracked[i]))
-    shot_form_ok = pose_release_i is not None
-
-    # Ball refinement: if the ball track is dense around the set point, the
-    # frame where the held ball separates is the exact release.
     shot_release_i = None
     if shot_form_ok:
         lifted_held = [i for i in range(pose_lift_i, pose_release_i + 1) if held_flags[i]]
@@ -211,26 +209,14 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
             if b is None or b["y"] < shoulder_y(tracked[cand]):
                 shot_release_i = cand
 
-    # Ball confirmation: held near a hand at least twice, any time from just
-    # before the load through the release (occlusion at release is fine).
-    confirm_lo = max(0, (pose_load_i or 0) - 15)
-    confirm_hi = pose_release_i if pose_release_i is not None else len(tracked) - 1
-    ball_confirmed = sum(1 for i in range(confirm_lo, confirm_hi + 1) if held_flags[i]) >= 2
-
-    lo = max(0, jump_i - 3)
-    hi = min(len(tracked) - 1, max(peak_i + 8, jump_i + 1), landing_i)
-    window = range(lo, hi + 1)
-    if shot_release_i is not None:
-        # Ball-confirmed release: the ball left the hands after the set point.
-        release_i = shot_release_i
-    elif shot_form_ok:
-        # Ball occluded around the release: the pose apex is the release.
-        release_i = pose_release_i
+    if shot_form_ok:
+        confirm_lo = max(0, (pose_load_i if pose_load_i is not None else w_lo) - 15)
+        ball_confirmed = sum(1 for i in range(confirm_lo, pose_release_i + 1) if held_flags[i]) >= 2
     else:
-        # Ball tracking too sparse here: fall back to the wrist apex.
-        overhead = [i for i in window if wrist_y(tracked[i]) < shoulder_y(tracked[i])]
-        release_i = min(overhead or window, key=lambda i: wrist_y(tracked[i]))
-    release_i = max(release_i, jump_i)  # never before the take-off frame
+        ball_confirmed = False
+
+    release_i = shot_release_i if shot_release_i is not None else (pose_release_i if shot_form_ok else peak_i)
+    release_i = max(release_i, jump_i) if release_i is not None else peak_i
 
     def phase(name: str, i: int) -> dict:
         return {"name": name, "t": round(ts[i], 2), "frame": i}
@@ -252,10 +238,11 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
     forearm_dy = rl[el]["y"] - rl[wr]["y"]  # flip: positive = wrist above elbow
     release_angle = abs(math.degrees(math.atan2(forearm_dy, abs(forearm_dx) + 1e-6)))
 
+    knee_window = tracked[w_lo : max(jump_i, w_lo + 1)]
     knee_bend = max(
         (180 - _angle(f["landmarks"][L_HIP], f["landmarks"][L_KNEE], f["landmarks"][L_ANKLE]))
-        for f in tracked[: max(jump_i, 1)]
-    ) if jump_i > 0 else 0.0
+        for f in knee_window
+    ) if knee_window else 0.0
 
     jump_height_m = max(0.0, rise * m_per_unit)
     release_height_m = max(0.0, (1.0 - rl[wr]["y"]) * m_per_unit * 1.25)  # wrist height over the floor line
@@ -278,6 +265,7 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
     ball_frames = sum(1 for f in frames if f.get("ball"))
 
     def withhold(reasons: list[str]) -> dict:
+        print(f"[trace] WITHHELD: {reasons[0]}", flush=True)
         return {
             "overall": 0,
             "scores": {"release": 0, "jump": 0, "balance": 0, "footwork": 0},
@@ -323,6 +311,20 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
     )
     if elbow_at_release < 150:
         improve.append("Extend the elbow fully at release")
+
+    # One decision-trace line per analysis in the server log — enough to see
+    # WHY a phase landed where it did without re-running anything.
+    def _t(i):
+        return None if i is None else round(ts[i], 2)
+    print(
+        "[trace] dur={:.1f}s tracked={}/{} ball_frames={} held={} | "
+        "pose load={} lift={} apex={} | ball_sep={} | final jump={} release={} peak={} landing={}".format(
+            duration, len(tracked), len(frames), ball_frames, held_total,
+            _t(pose_load_i), _t(pose_lift_i), _t(pose_release_i), _t(shot_release_i),
+            _t(jump_i), _t(release_i), _t(peak_i), _t(landing_i),
+        ),
+        flush=True,
+    )
 
     return {
         "overall": overall,
