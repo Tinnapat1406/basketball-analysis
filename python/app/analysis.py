@@ -55,7 +55,30 @@ def _clamp_score(value: float, ideal_min: float, ideal_max: float, tolerance: fl
     return int(max(40, 100 - (distance / tolerance) * 60))
 
 
+def _filter_ball_track(frames: list[dict[str, Any]]) -> None:
+    """Drop ball detections that teleport. A detection is trusted when it sits
+    near the previously trusted one (balls move smoothly at 30 fps); after a
+    gap, it must agree with the NEXT frame's detection to re-seed the track.
+    Single-frame jersey/floor false positives die here, in place."""
+    MAX_STEP = 0.12  # normalized units per sampled frame
+    last = None
+    for i, f in enumerate(frames):
+        ball = f.get("ball")
+        if not ball:
+            continue
+        if last is not None and math.hypot(ball["x"] - last["x"], ball["y"] - last["y"]) < MAX_STEP:
+            last = ball
+            continue
+        nxt = next((g.get("ball") for g in frames[i + 1 : i + 3] if g.get("ball")), None)
+        if nxt and math.hypot(ball["x"] - nxt["x"], ball["y"] - nxt["y"]) < MAX_STEP:
+            last = ball  # two agreeing frames: a real (re)appearance
+        else:
+            f["ball"] = None  # lone jumper: not a ball
+    return None
+
+
 def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
+    _filter_ball_track(frames)
     tracked = [f for f in frames if f["landmarks"]]
 
     # A clip with no (or barely any) person: answer honestly instead of
@@ -147,11 +170,46 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
     held_flags = [holds_ball(f) for f in tracked]
     held_total = sum(held_flags)
 
+    # Textbook shot sequence (user rule: no sequence = no release):
+    #   LOAD   — ball held clearly below the shoulders (the dip)
+    #   LIFT   — later, ball held above the shoulders (the set point)
+    #   RELEASE— after the lift, the ball leaves the hands while still high.
+    # A pass leaves the hands at chest height (no lift->high release); a
+    # dribble leaves downward. Both fail this sequence by construction.
+    def ball_above_shoulders(i: int) -> bool:
+        b = tracked[i].get("ball")
+        return bool(b) and b["y"] < shoulder_y(tracked[i]) - 0.02
+
+    def ball_below_shoulders(i: int) -> bool:
+        b = tracked[i].get("ball")
+        return bool(b) and b["y"] > shoulder_y(tracked[i]) + 0.06
+
+    load_i = next((i for i in range(len(tracked)) if held_flags[i] and ball_below_shoulders(i)), None)
+    lift_i = None
+    if load_i is not None:
+        lift_i = next((i for i in range(load_i + 1, len(tracked)) if held_flags[i] and ball_above_shoulders(i)), None)
+
+    shot_release_i = None
+    if lift_i is not None:
+        lifted = [i for i in range(lift_i, len(tracked)) if held_flags[i] and ball_above_shoulders(i)]
+        if lifted:
+            cand = lifted[-1] + 1  # first frame after the ball leaves the hands
+            if cand < len(tracked):
+                b = tracked[cand].get("ball")
+                # still high (or flew out of track upward) = a shot, not a drop
+                if b is None or b["y"] < shoulder_y(tracked[cand]):
+                    shot_release_i = min(cand, len(tracked) - 1)
+    shot_form_ok = shot_release_i is not None
+
     lo = max(0, jump_i - 3)
     hi = min(len(tracked) - 1, max(peak_i + 8, jump_i + 1), landing_i)
     window = range(lo, hi + 1)
-    held_in_window = [i for i in window if held_flags[i]]
-    if held_in_window:
+    if shot_release_i is not None:
+        # Sequence-confirmed release: the ball left the hands above the
+        # shoulders after a load->lift. The exact frame, by definition.
+        release_i = min(shot_release_i, hi) if shot_release_i >= lo else shot_release_i
+    elif [i for i in window if held_flags[i]]:
+        held_in_window = [i for i in window if held_flags[i]]
         # The moment the ball leaves the hands — the real release.
         release_i = min(max(held_in_window) + 1, hi)
     else:
@@ -224,6 +282,11 @@ def analyze(frames: list[dict[str, Any]], duration: float) -> dict[str, Any]:
         return withhold([
             "Ball seen, but never in the player's hands — scoring needs a real shooting form",
             "Make sure the shooter holds the ball in frame before the release",
+        ])
+    if not shot_form_ok:
+        return withhold([
+            "No shot detected — the textbook sequence load → lift → release was not found",
+            "A pass or dribble is not scored: the ball must dip below the shoulders, rise above them, and leave the hands while high",
         ])
 
     scores = {
