@@ -14,7 +14,9 @@ from pathlib import Path
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
-from .analysis import analyze
+from pydantic import BaseModel
+
+from .analysis import analyze, rescore
 from .pose import extract_frames
 
 app = FastAPI(title="basketball-analysis", version="0.1.0")
@@ -58,3 +60,19 @@ async def analyze_video(file: UploadFile = File(...)) -> dict:
     if not frames:
         raise HTTPException(422, "no decodable frames in the video")
     return analyze(frames, duration)
+
+
+class RescoreRequest(BaseModel):
+    frames: list[dict]
+    duration: float
+    phases: dict[str, float]  # {"jump": t, "release": t, "peak": t, "landing": t}
+
+
+@app.post("/rescore")
+def rescore_endpoint(req: RescoreRequest) -> dict:
+    """The user dragged the phase markers into visual alignment with the
+    skeleton — recompute metrics/scores/feedback at THEIR times, live."""
+    try:
+        return rescore(req.frames, req.duration, req.phases)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc

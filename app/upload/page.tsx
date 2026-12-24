@@ -7,9 +7,10 @@ import { ShotScore } from "@/components/ShotScore";
 import { MetricsCard } from "@/components/MetricsCard";
 import { FeedbackPanel } from "@/components/FeedbackPanel";
 import { PoseOverlay } from "@/components/PoseOverlay";
+import Link from "next/link";
 import type { AnalysisResponse } from "@/app/api/analyze/route";
 import { saveSession } from "@/lib/analysis-store";
-import Link from "next/link";
+import type { Feedback, Metric, Phase, PhaseName, Scores } from "@/lib/types";
 
 type Status = "idle" | "analyzing" | "done" | "error";
 
@@ -21,6 +22,15 @@ export default function UploadPage() {
   const [currentTime, setCurrentTime] = useState(0);
   const [status, setStatus] = useState<Status>("idle");
   const [analysis, setAnalysis] = useState<AnalysisResponse | null>(null);
+  // The live verdict: starts as the AI's answer, replaced when the user drags
+  // a phase marker into alignment and the backend re-scores at their times.
+  const [phases, setPhases] = useState<Phase[]>([]);
+  const [verdict, setVerdict] = useState<{
+    overall: number; scores: Scores; metrics: Metric[]; feedback: Feedback;
+  } | null>(null);
+  const [rescoreNote, setRescoreNote] = useState("");
+  const [saved, setSaved] = useState(false);
+  const rescoreTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [fileError, setFileError] = useState("");
   const [dims, setDims] = useState({ w: 0, h: 0 });
@@ -62,20 +72,45 @@ export default function UploadPage() {
       if (!res.ok) throw new Error(`analyze failed: ${res.status}`);
       const body = (await res.json()) as AnalysisResponse;
       setAnalysis(body);
+      setPhases(body.phases); // seed the draggable markers with the AI's times
+      setVerdict({ overall: body.overall, scores: body.scores, metrics: body.metrics, feedback: body.feedback });
+      setRescoreNote("");
+      setSaved(false); // a fresh analysis is unsaved until the user says so
       setStatus("done");
-      // Every finished analysis lands in History (frames stay out of storage)
-      saveSession({
-        fileName: file.name,
-        duration: clipDuration,
-        overall: body.overall,
-        scores: body.scores,
-        phases: body.phases,
-        metrics: body.metrics,
-        feedback: body.feedback,
-      });
     } catch {
       setStatus("error");
     }
+  }
+
+  // Drag a marker: update locally at once, re-score on the backend after the
+  // hand settles (400 ms) — the user's corrected times are the truth.
+  function onPhaseChange(name: PhaseName, t: number) {
+    setSaved(false); // corrected timing = a new, unsaved result
+    setPhases((prev) => prev.map((p) => (p.name === name ? { ...p, t: Math.round(t * 100) / 100 } : p)));
+    if (!analysis) return;
+    if (rescoreTimer.current) clearTimeout(rescoreTimer.current);
+    rescoreTimer.current = setTimeout(async () => {
+      const times = Object.fromEntries(
+        (name ? phases.map((p) => (p.name === name ? { ...p, t } : p)) : phases).map((p) => [p.name, p.t]),
+      );
+      try {
+        const res = await fetch("/api/rescore", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ frames: analysis.frames, duration, phases: times }),
+        });
+        if (res.status === 501) {
+          setRescoreNote("Markers adjusted — live re-scoring needs the Python backend (BACKEND_URL)");
+          return;
+        }
+        if (!res.ok) throw new Error(String(res.status));
+        const v = await res.json();
+        setVerdict({ overall: v.overall, scores: v.scores, metrics: v.metrics, feedback: v.feedback });
+        setRescoreNote("Re-scored at your corrected timing ✓");
+      } catch {
+        setRescoreNote("Re-scoring failed — markers kept, scores unchanged");
+      }
+    }, 400);
   }
 
   const ACCEPTED = ["video/mp4", "video/quicktime", "video/webm"];
@@ -143,7 +178,6 @@ export default function UploadPage() {
               ref={videoRef}
               onLoadedMetadata={(d) => {
                 setDuration(d);
-                if (fileRef.current) void analyze(fileRef.current, d);
                 const v = videoRef.current;
                 if (v) setDims({ w: v.videoWidth, h: v.videoHeight });
               }}
@@ -156,6 +190,37 @@ export default function UploadPage() {
                 width={dims.w}
                 height={dims.h}
               />
+            )}
+          </div>
+
+          <div className="flex items-center justify-center gap-3">
+            <button
+              onClick={() => fileRef.current && duration > 0 && void analyze(fileRef.current, duration)}
+              disabled={status === "analyzing" || duration === 0}
+              className="rounded-full bg-blue-600 px-6 py-2 font-medium text-white transition hover:bg-blue-700 disabled:opacity-40"
+            >
+              {status === "analyzing" ? "Analyzing…" : analysis ? "Re-analyze" : "Analyze"}
+            </button>
+            {analysis && status === "done" && (
+              <button
+                onClick={() => {
+                  const v = verdict ?? analysis;
+                  saveSession({
+                    fileName: fileRef.current?.name ?? "clip",
+                    duration,
+                    overall: v.overall,
+                    scores: v.scores,
+                    phases, // the corrected marker times, not the AI's first guess
+                    metrics: v.metrics,
+                    feedback: v.feedback,
+                  });
+                  setSaved(true);
+                }}
+                disabled={saved}
+                className="rounded-full border border-zinc-300 px-6 py-2 font-medium transition hover:border-zinc-400 disabled:opacity-50 dark:border-zinc-700"
+              >
+                {saved ? "Saved to History ✓" : "Save to History"}
+              </button>
             )}
           </div>
 
@@ -174,35 +239,62 @@ export default function UploadPage() {
             </p>
           )}
 
+          {analysis && status === "done" && (verdict ?? analysis).overall === 0 && (verdict ?? analysis).feedback.improve.length > 0 && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
+              <p className="font-medium">Scores withheld:</p>
+              <ul className="mt-1 list-disc pl-5">
+                {(verdict ?? analysis).feedback.improve.map((r) => (
+                  <li key={r}>{r}</li>
+                ))}
+              </ul>
+              <p className="mt-2">
+                If the timing markers below look right (drag them until the skeleton matches), you can override:
+              </p>
+              <button
+                onClick={() => onPhaseChange("release", phases.find((p) => p.name === "release")?.t ?? 0)}
+                className="mt-2 rounded-full bg-amber-600 px-4 py-1.5 font-medium text-white transition hover:bg-amber-700"
+              >
+                Score at my markers
+              </button>
+            </div>
+          )}
+
           {analysis && status === "done" && (
             <>
               <Timeline
-                phases={analysis.phases}
+                phases={phases}
                 duration={duration}
                 currentTime={currentTime}
                 onSeek={(t) => {
                   if (videoRef.current) videoRef.current.currentTime = t;
                 }}
+                onPhaseChange={onPhaseChange}
               />
+              <p className="-mt-3 text-center text-xs text-zinc-400">
+                Drag a marker until the skeleton matches the moment — scores re-analyze live
+                {rescoreNote && <span className="block text-zinc-500">{rescoreNote}</span>}
+              </p>
               <div className="flex flex-wrap justify-center gap-6">
-                <ShotScore label="Overall" score={analysis.overall} />
-                <ShotScore label="Release" score={analysis.scores.release} />
-                <ShotScore label="Jump" score={analysis.scores.jump} />
-                <ShotScore label="Balance" score={analysis.scores.balance} />
-                <ShotScore label="Footwork" score={analysis.scores.footwork} />
+                <ShotScore label="Overall" score={(verdict ?? analysis).overall} />
+                <ShotScore label="Release" score={(verdict ?? analysis).scores.release} />
+                <ShotScore label="Jump" score={(verdict ?? analysis).scores.jump} />
+                <ShotScore label="Balance" score={(verdict ?? analysis).scores.balance} />
+                <ShotScore label="Footwork" score={(verdict ?? analysis).scores.footwork} />
               </div>
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-                {analysis.metrics.map((m) => (
+                {(verdict ?? analysis).metrics.map((m) => (
                   <MetricsCard key={m.key} metric={m} />
                 ))}
               </div>
-              <FeedbackPanel feedback={analysis.feedback} />
-              <p className="text-center text-sm text-zinc-500">
-                Saved to{" "}
-                <Link href="/history" className="underline hover:text-zinc-700 dark:hover:text-zinc-300">
-                  History
-                </Link>
-              </p>
+              <FeedbackPanel feedback={(verdict ?? analysis).feedback} />
+              {saved && (
+                <p className="text-center text-sm text-zinc-500">
+                  Saved — see{" "}
+                  <Link href="/history" className="underline hover:text-zinc-700 dark:hover:text-zinc-300">
+                    History
+                  </Link>
+                </p>
+              )}
             </>
           )}
         </div>
