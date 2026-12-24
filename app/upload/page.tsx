@@ -30,7 +30,7 @@ export default function UploadPage() {
   } | null>(null);
   const [rescoreNote, setRescoreNote] = useState("");
   const [saved, setSaved] = useState(false);
-  const rescoreTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [markersDirty, setMarkersDirty] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [fileError, setFileError] = useState("");
   const [dims, setDims] = useState({ w: 0, h: 0 });
@@ -76,6 +76,7 @@ export default function UploadPage() {
       setVerdict({ overall: body.overall, scores: body.scores, metrics: body.metrics, feedback: body.feedback });
       setRescoreNote("");
       setSaved(false); // a fresh analysis is unsaved until the user says so
+      setMarkersDirty(false);
       setStatus("done");
     } catch {
       setStatus("error");
@@ -85,33 +86,37 @@ export default function UploadPage() {
   // Drag a marker: update locally at once, re-score on the backend after the
   // hand settles (400 ms) — the user's corrected times are the truth.
   function onPhaseChange(name: PhaseName, t: number) {
-    setSaved(false); // corrected timing = a new, unsaved result
+    setSaved(false);
+    setMarkersDirty(true); // adjusted but not yet applied
     setPhases((prev) => prev.map((p) => (p.name === name ? { ...p, t: Math.round(t * 100) / 100 } : p)));
-    if (!analysis) return;
-    if (rescoreTimer.current) clearTimeout(rescoreTimer.current);
-    rescoreTimer.current = setTimeout(async () => {
-      const times = Object.fromEntries(
-        (name ? phases.map((p) => (p.name === name ? { ...p, t } : p)) : phases).map((p) => [p.name, p.t]),
-      );
-      try {
-        const res = await fetch("/api/rescore", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ frames: analysis.frames, duration, phases: times }),
-        });
-        if (res.status === 501) {
-          setRescoreNote("Markers adjusted — live re-scoring needs the Python backend (BACKEND_URL)");
-          return;
-        }
-        if (!res.ok) throw new Error(String(res.status));
-        const v = await res.json();
-        setVerdict({ overall: v.overall, scores: v.scores, metrics: v.metrics, feedback: v.feedback });
-        setRescoreNote("Re-scored at your corrected timing ✓");
-      } catch {
-        setRescoreNote("Re-scoring failed — markers kept, scores unchanged");
-      }
-    }, 400);
   }
+
+  // "Save & re-analyze": the user has finished placing the markers — run the
+  // verdict at exactly these times. Explicit, not fired mid-drag.
+  async function rescoreAtMarkers() {
+    if (!analysis) return;
+    setRescoreNote("Re-analyzing at your markers…");
+    try {
+      const times = Object.fromEntries(phases.map((p) => [p.name, p.t]));
+      const res = await fetch("/api/rescore", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ frames: analysis.frames, duration, phases: times }),
+      });
+      if (res.status === 501) {
+        setRescoreNote("Re-analysis at markers needs the Python backend (BACKEND_URL)");
+        return;
+      }
+      if (!res.ok) throw new Error(String(res.status));
+      const v = await res.json();
+      setVerdict({ overall: v.overall, scores: v.scores, metrics: v.metrics, feedback: v.feedback });
+      setMarkersDirty(false);
+      setRescoreNote("Re-analyzed at your corrected timing ✓");
+    } catch {
+      setRescoreNote("Re-analysis failed — markers kept, scores unchanged");
+    }
+  }
+
 
   const ACCEPTED = ["video/mp4", "video/quicktime", "video/webm"];
   const MAX_MB = 200;
@@ -201,6 +206,14 @@ export default function UploadPage() {
             >
               {status === "analyzing" ? "Analyzing…" : analysis ? "Re-analyze" : "Analyze"}
             </button>
+            {analysis && status === "done" && markersDirty && (
+              <button
+                onClick={() => void rescoreAtMarkers()}
+                className="rounded-full bg-emerald-600 px-6 py-2 font-medium text-white transition hover:bg-emerald-700"
+              >
+                Re-analyze at markers
+              </button>
+            )}
             {analysis && status === "done" && (
               <button
                 onClick={() => {
@@ -251,7 +264,7 @@ export default function UploadPage() {
                 If the timing markers below look right (drag them until the skeleton matches), you can override:
               </p>
               <button
-                onClick={() => onPhaseChange("release", phases.find((p) => p.name === "release")?.t ?? 0)}
+                onClick={() => void rescoreAtMarkers()}
                 className="mt-2 rounded-full bg-amber-600 px-4 py-1.5 font-medium text-white transition hover:bg-amber-700"
               >
                 Score at my markers
@@ -271,7 +284,7 @@ export default function UploadPage() {
                 onPhaseChange={onPhaseChange}
               />
               <p className="-mt-3 text-center text-xs text-zinc-400">
-                Drag a marker until the skeleton matches the moment — scores re-analyze live
+                Drag a marker until the skeleton matches the moment, then press “Re-analyze at markers”
                 {rescoreNote && <span className="block text-zinc-500">{rescoreNote}</span>}
               </p>
               <div className="flex flex-wrap justify-center gap-6">
